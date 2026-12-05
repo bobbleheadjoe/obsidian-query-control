@@ -1,5 +1,6 @@
 import {around} from "monkey-around";
 import {
+  App,
   BacklinkDOMClass,
   BacklinksClass,
   Component,
@@ -12,6 +13,8 @@ import {
   SearchResultItem,
   SearchView,
   Setting,
+  setIcon,
+  setTooltip,
   ViewCreator,
   WorkspaceLeaf
 } from "obsidian";
@@ -52,6 +55,29 @@ import {SortOption} from "./obsidian";
 
 
 const backlinkDoms = new WeakMap<HTMLElement, any>();
+
+// Same markup and behaviour as Obsidian's own nav header (the toolbar class used by
+// Backlinks and File explorer). Only used when neither of those core plugins is on.
+class NavHeaderDOM {
+  app: App;
+  navHeaderEl: HTMLElement;
+  navButtonsEl: HTMLElement;
+
+  constructor(app: App, containerEl: HTMLElement) {
+    this.app = app;
+    this.navHeaderEl = containerEl.createDiv({ cls: "nav-header", prepend: true });
+    this.navButtonsEl = this.navHeaderEl.createDiv("nav-buttons-container");
+  }
+
+  addNavButton(icon: string, label: string, onClick: (evt: MouseEvent) => any, className?: string): HTMLElement {
+    const buttonEl = this.navButtonsEl.createDiv("clickable-icon nav-action-button");
+    if (className) buttonEl.addClass(className);
+    buttonEl.addEventListener("click", onClick);
+    setIcon(buttonEl, icon);
+    setTooltip(buttonEl, label);
+    return buttonEl;
+  }
+}
 
 export default class EmbeddedQueryControlPlugin extends Plugin {
   SearchHeaderDOM: typeof SearchHeaderDOM;
@@ -334,7 +360,14 @@ export default class EmbeddedQueryControlPlugin extends Plugin {
     let backlinkTab = this.app.workspace.getLeavesOfType("backlink")?.first();
     backlinkTab?.loadIfDeferred();
     let searchHeader: any = backlinkTab?.view?.backlink?.headerDom;
-    return searchHeader?.constructor;
+    if (searchHeader?.constructor) return searchHeader.constructor;
+    // The Backlinks core plugin can be turned off. File explorer's header is the same class.
+    let explorerTab = this.app.workspace.getLeavesOfType("file-explorer")?.first();
+    explorerTab?.loadIfDeferred();
+    let explorerHeader: any = (explorerTab?.view as any)?.headerDom;
+    if (typeof explorerHeader?.addNavButton === "function") return explorerHeader.constructor;
+    // Neither is available: use our own copy of Obsidian's nav header.
+    return NavHeaderDOM as unknown as typeof SearchHeaderDOM;
   }
 
 
@@ -680,6 +713,12 @@ export default class EmbeddedQueryControlPlugin extends Plugin {
         around(SearchResultItemMatch.prototype, {
           render(old: any) {
             return function (...args: any[]) {
+              // Only Markdown files can be rendered as Markdown. A match in a canvas (or any other
+              // non-Markdown file) points into its raw JSON, so let Obsidian draw it as it normally does.
+              const matchFile = this.parentDom?.file;
+              if (matchFile && matchFile.extension !== "md") {
+                return old.call(this, ...args);
+              }
               // NOTE: if we don't mangle ```query blocks, we could end up with infinite query recursion
               let _parent = this.parentDom;
               let content = _parent.content.substring(this.start, this.end).replace("```query", "\\`\\`\\`query");
